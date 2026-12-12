@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Encuesta Delphi</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/survey-core@3.3.1/survey-core.min.css">
+  <style>
+    body { margin: 0; background: #f3f3f3; font-family: "Open Sans", Arial, sans-serif; }
+    #estado { max-width: 640px; margin: 80px auto; padding: 24px; text-align: center; color: #333; font-size: 17px; line-height: 1.5; }
+    .info { display: inline-block; margin-left: 4px; color: #19b394; font-weight: bold; cursor: help; outline: none; }
+    .info:focus { text-decoration: underline; }
+    .tag { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 10px; background: #eef7f5; color: #4a6b65; font-size: .78em; font-weight: normal; white-space: nowrap; }
+    #tooltip { position: absolute; z-index: 9999; display: none; max-width: min(320px, 85vw); background: #fff; color: #222;
+               border: 1px solid #19b394; border-radius: 6px; padding: 8px 10px; font-size: 14px; line-height: 1.4;
+               box-shadow: 0 4px 14px rgba(0,0,0,.18); }
+    .lista-sub { margin: 6px 0 0 0; padding-left: 0; list-style: none; }
+    .lista-sub li { margin: 6px 0; }
+    .fin { font-size: 18px; line-height: 1.6; font-weight: normal; max-width: 640px; margin: 0 auto; }
+    .fin b { font-size: 22px; }
+    #reintentar { display: none; margin: 16px auto; padding: 10px 22px; font-size: 16px; border: 0; border-radius: 6px; background: #19b394; color: #fff; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div id="estado">…</div>
+  <div id="encuesta"></div>
+  <button id="reintentar"></button>
+  <div id="tooltip" role="tooltip"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/survey-core@3.3.1/survey.core.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/survey-core@3.3.1/i18n/spanish.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/survey-core@3.3.1/i18n/portuguese.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/survey-js-ui@3.3.1/survey-js-ui.min.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
