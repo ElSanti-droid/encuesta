@@ -54,7 +54,7 @@ async function iniciar() {
   msg(UI[LANG].cargando);
   let cfg;
   try {
-    const url = `${APPS_SCRIPT_URL}?c=${encodeURIComponent(CODIGO)}&lang=${encodeURIComponent(params.get("lang") || "")}`;
+    const url = `${APPS_SCRIPT_URL}?codigo=${encodeURIComponent(CODIGO)}&lang=${encodeURIComponent(params.get("lang") || "")}`;
     cfg = await (await fetch(url)).json();
   } catch (e) { msg(UI[LANG].error_carga); return; }
 
