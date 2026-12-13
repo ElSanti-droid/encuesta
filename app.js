@@ -5,13 +5,16 @@
 const UI = {
   es: { cargando: "Cargando…", error_carga: "No se pudo cargar la encuesta. Revise su conexión y recargue la página.",
         enviando: "Enviando sus respuestas…", error_envio: "No se pudieron enviar sus respuestas. Sus respuestas no se han perdido: pulse «Reintentar».",
-        reintentar: "Reintentar", no_disponible: "Esta ronda aún no está disponible.", info: "Más información" },
+        reintentar: "Reintentar", no_disponible: "Esta ronda aún no está disponible.", info: "Más información",
+        cr_actual: "Consistencia actual de este bloque", cr_ok: "aceptable", cr_alto: "aún por encima del límite", cr_limite: "límite" },
   en: { cargando: "Loading…", error_carga: "The survey could not be loaded. Please check your connection and reload the page.",
         enviando: "Sending your answers…", error_envio: "Your answers could not be sent. They have not been lost: click «Retry».",
-        reintentar: "Retry", no_disponible: "This round is not available yet.", info: "More information" },
+        reintentar: "Retry", no_disponible: "This round is not available yet.", info: "More information",
+        cr_actual: "Current consistency of this block", cr_ok: "acceptable", cr_alto: "still above the limit", cr_limite: "limit" },
   pt: { cargando: "Carregando…", error_carga: "Não foi possível carregar o questionário. Verifique sua conexão e recarregue a página.",
         enviando: "Enviando suas respostas…", error_envio: "Não foi possível enviar suas respostas. Elas não foram perdidas: clique em «Tentar novamente».",
-        reintentar: "Tentar novamente", no_disponible: "Esta rodada ainda não está disponível.", info: "Mais informações" }
+        reintentar: "Tentar novamente", no_disponible: "Esta rodada ainda não está disponível.", info: "Mais informações",
+        cr_actual: "Consistência atual deste bloco", cr_ok: "aceitável", cr_alto: "ainda acima do limite", cr_limite: "limite" }
 };
 
 const params = new URLSearchParams(location.search);
@@ -64,11 +67,12 @@ async function iniciar() {
   const avisos = { codigo_invalido: "g_enlace_invalido", cerrada: "g_cerrada", ya_respondio: "g_ya_respondio", no_habilitado: "g_no_habilitado" };
   if (cfg.estado !== "ok") { msg(T[avisos[cfg.estado]] || UI[LANG].error_carga); return; }
 
-  let json;
+  let json, inicial = {};
   if (cfg.fase === 1) json = fase1(cfg, T);
   else if (cfg.fase === 2) json = fase2(cfg, T);
-  else { msg(UI[LANG].no_disponible); return; }   // Fase 3: próxima etapa
-  lanzar(json, cfg);
+  else if (cfg.fase === 3) { json = fase3(cfg, T); inicial = PREVIO; }
+  else { msg(UI[LANG].no_disponible); return; }
+  lanzar(json, cfg, inicial);
 }
 
 // ---------------------------------------------------------------- Fase 1
@@ -144,13 +148,25 @@ function fase1(cfg, T) {
   };
 }
 
-// ---------------------------------------------------------------- Fase 2 (AHP)
+// ---------------------------------------------------------------- Fases 2 y 3: comparaciones pareadas
+// Formato: una fila por par. Elemento A a la izquierda, B a la derecha y entre ambos la escala
+// 9 8 7 6 5 4 3 2 [1] 2 3 4 5 6 7 8 9. Marcar hacia un lado = ese elemento es más importante.
+// Internamente cada par se guarda igual que antes: q{k}_g (a | igual | b) y q{k}_i (2–9).
 const ESCALA = {
-  es: "<b>Escala:</b> 3 = moderada · 5 = fuerte · 7 = muy fuerte · 9 = extrema · 2, 4, 6, 8 = intermedios",
-  en: "<b>Scale:</b> 3 = moderate · 5 = strong · 7 = very strong · 9 = extreme · 2, 4, 6, 8 = intermediate",
-  pt: "<b>Escala:</b> 3 = moderada · 5 = forte · 7 = muito forte · 9 = extrema · 2, 4, 6, 8 = intermediários"
+  es: "<b>Escala:</b> 1 = igual · 3 = moderada · 5 = fuerte · 7 = muy fuerte · 9 = extrema · 2, 4, 6, 8 = intermedios",
+  en: "<b>Scale:</b> 1 = equal · 3 = moderate · 5 = strong · 7 = very strong · 9 = extreme · 2, 4, 6, 8 = intermediate",
+  pt: "<b>Escala:</b> 1 = igual · 3 = moderada · 5 = forte · 7 = muito forte · 9 = extrema · 2, 4, 6, 8 = intermediários"
 };
+const UI_AHP = {
+  es: { mas: "más importante", falta: "Responda todas las comparaciones de esta página. Las que faltan están marcadas en rojo." },
+  en: { mas: "more important", falta: "Please answer all comparisons on this page. Missing ones are marked in red." },
+  pt: { mas: "mais importante", falta: "Responda todas as comparações desta página. As que faltam estão marcadas em vermelho." }
+};
+const VALORES = [-9, -8, -7, -6, -5, -4, -3, -2, 1, 2, 3, 4, 5, 6, 7, 8, 9];   // negativo = lado A
 let COMPARACIONES = [];   // [{k, bloque, a, b}] — para convertir las respuestas al enviar
+let TABLAS = [];          // [{q: nombre de la pregunta html, bloque, s, marcadas, bloqueo}] — se redibujan con los datos
+let SURVEY = null;
+let FALTAN = [];          // pares sin responder marcados en rojo
 
 function bloquesAHP(cfg) {
   const B = [];
@@ -162,89 +178,290 @@ function bloquesAHP(cfg) {
   if (cfg.criterios.length >= 2) B.push({ id: "cri", seccion: 3, elementos: cfg.criterios, pregunta: "f2_preg_cri" });
   return B;
 }
+const nombreSeguro = id => id.replace(/[^a-zA-Z0-9]/g, "_");
 
-function filasPares(bloque, T, prefijo) {
-  const out = [];
+/** Registra los pares de un bloque y devuelve la pregunta html donde se dibuja su tabla. */
+function tablaBloque(bloque, opc) {
+  opc = opc || {};
   const els = bloque.elementos;
   for (let i = 0; i < els.length; i++) for (let j = i + 1; j < els.length; j++) {
-    const a = els[i], b = els[j], k = COMPARACIONES.length;
-    COMPARACIONES.push({ k, bloque: bloque.id, a: a.id, b: b.id });
-    const n = `q${k}`;
-    out.push({ type: "panel", name: `${n}_panel`, elements: [
-      { type: "html", name: `${n}_txt`, html:
-        `<div class="par"><b>${a.nombre}</b>${info(a.info)} <span class="vs">${T.f2_frente_a}</span> <b>${b.nombre}</b>${info(b.info)}` +
-        `<div class="par-preg">${T[bloque.pregunta]}</div></div>` },
-      { type: "radiogroup", name: `${n}_g`, titleLocation: "hidden", isRequired: true, colCount: 3,
-        choices: [{ value: "a", text: a.nombre }, { value: "igual", text: T.f2_igual }, { value: "b", text: b.nombre }] },
-      { type: "radiogroup", name: `${n}_i`, title: T.f2_cuanto, isRequired: true, colCount: 0,
-        visibleIf: `{${n}_g} notempty and {${n}_g} <> 'igual'`, choices: [2, 3, 4, 5, 6, 7, 8, 9] }
-    ]});
+    COMPARACIONES.push({ k: COMPARACIONES.length, bloque: bloque.id, a: els[i].id, b: els[j].id,
+                         na: els[i].nombre, ia: els[i].info, nb: els[j].nombre, ib: els[j].info });
   }
-  return out;
+  const s = nombreSeguro(bloque.id);
+  TABLAS.push({ q: `tabla_${s}`, bloque: bloque.id, s, marcadas: opc.marcadas || [], bloqueo: opc.bloqueo || null, el: null });
+  // La tabla real se monta en este hueco y se conserva aunque la encuesta redibuje la página (ver montarTablas).
+  return { type: "html", name: `tabla_${s}`, html: `<div class="ahp-host" data-t="${s}"></div>` };
 }
 
-function fase2(cfg, T) {
-  COMPARACIONES = [];
-  const B = bloquesAHP(cfg);
-  const escala = `<div class="escala">${ESCALA[LANG]}</div>`;
-  const pages = [];
+/** Valor de la escala (−9…−2, 1, 2…9) a partir de lo guardado. */
+function valorDe(datos, k) {
+  const g = datos[`q${k}_g`], it = Number(datos[`q${k}_i`]);
+  if (g === "igual") return 1;
+  if ((g === "a" || g === "b") && it >= 2) return g === "a" ? -it : it;
+  return null;
+}
 
-  // Página inicial: resultados de la Ronda 1 (si los configuraste) + instrucciones
+function cabeceraHTML() {
+  const nums = VALORES.map(v => `<span class="${Math.abs(v) % 2 ? "impar" : "par"}${v === 1 ? " uno" : ""}">${Math.abs(v)}</span>`).join("");
+  return `<div class="ahp-cab"><div class="ahp-izq">◀ ${UI_AHP[LANG].mas}</div><div class="ahp-esc">${nums}</div>` +
+         `<div class="ahp-der">${UI_AHP[LANG].mas} ▶</div></div>`;
+}
+
+function filaHTML(c, val, opc) {
+  const celdas = VALORES.map(v => {
+    const lado = v === 1 ? "uno" : v < 0 ? "lado-a" : "lado-b";
+    return `<label class="c ${lado}${Math.abs(v) % 2 ? " impar" : ""}" title="${Math.abs(v)}">` +
+           `<input type="radio" name="${opc.nombre || "r" + c.k}" value="${v}" data-k="${c.k}"` +
+           `${val === v ? " checked" : ""}${opc.deshabilitado ? " disabled" : ""}><span class="num">${Math.abs(v)}</span></label>`;
+  }).join("");
+  return `<div class="ahp-fila${opc.marcada ? " alerta" : ""}${opc.falta ? " falta" : ""}" data-k="${c.k}">` +
+         `<div class="ahp-izq">${opc.marcada ? "⚠ " : ""}<b>${c.na}</b>${info(c.ia)}</div>` +
+         `<div class="ahp-esc">${celdas}</div><div class="ahp-der"><b>${c.nb}</b>${info(c.ib)}</div></div>`;
+}
+
+/** Crea (una vez) o actualiza cada tabla: marcado, bloqueo (Fase 3) y filas sin responder. */
+function dibujarTablas(survey, soloBloque) {
+  const datos = survey.data;
+  TABLAS.forEach(t => {
+    if (soloBloque && t.bloque !== soloBloque) return;
+    const bloqueada = t.bloqueo ? !((datos[t.bloqueo] || []).includes("si")) : false;
+    if (!t.el) {
+      const filas = COMPARACIONES.filter(c => c.bloque === t.bloque).map(c => filaHTML(c, valorDe(datos, c.k), {
+        marcada: t.marcadas.includes(`${c.a}|${c.b}`) || t.marcadas.includes(`${c.b}|${c.a}`)
+      })).join("");
+      t.el = document.createElement("div");
+      t.el.className = "ahp-tabla";
+      t.el.innerHTML = cabeceraHTML() + filas;
+    }
+    t.el.classList.toggle("bloqueada", bloqueada);
+    t.el.querySelectorAll("input[data-k]").forEach(i => { i.tabIndex = bloqueada ? -1 : 0; });
+    t.el.querySelectorAll(".ahp-fila").forEach(f => f.classList.toggle("falta", FALTAN.includes(Number(f.dataset.k))));
+  });
+  montarTablas();
+}
+
+/** Coloca cada tabla en su hueco. Si la encuesta redibuja la página, la misma tabla (con lo marcado) vuelve a su sitio. */
+function montarTablas() {
+  document.querySelectorAll(".ahp-host").forEach(h => {
+    const t = TABLAS.find(x => x.s === h.dataset.t);
+    if (t && t.el && h.firstChild !== t.el) { h.innerHTML = ""; h.appendChild(t.el); }
+  });
+}
+new MutationObserver(() => { if (TABLAS.length) montarTablas(); })
+  .observe(document.getElementById("encuesta"), { childList: true, subtree: true });
+
+// Un clic en la escala guarda el valor en la encuesta (y en el borrador).
+document.addEventListener("change", e => {
+  const el = e.target;
+  if (!SURVEY || !el.matches(".ahp-tabla input[data-k]")) return;
+  const k = el.getAttribute("data-k"), v = Number(el.value);
+  if (el.closest(".bloqueada")) {   // bloque bloqueado (Fase 3): se deja como estaba
+    const prev = valorDe(SURVEY.data, Number(k));
+    el.closest(".ahp-fila").querySelectorAll("input").forEach(i => { i.checked = Number(i.value) === prev; });
+    return;
+  }
+  FALTAN = FALTAN.filter(x => x !== Number(k));
+  const fila = el.closest(".ahp-fila"); if (fila) fila.classList.remove("falta");
+  if (v === 1) { SURVEY.setValue(`q${k}_g`, "igual"); SURVEY.clearValue(`q${k}_i`); }
+  else { SURVEY.setValue(`q${k}_i`, Math.abs(v)); SURVEY.setValue(`q${k}_g`, v < 0 ? "a" : "b"); }
+});
+
+/** Comparaciones sin responder en la página actual. */
+function faltantes(survey) {
+  const enPagina = TABLAS.filter(t => survey.currentPage && survey.currentPage.getQuestionByName(t.q)).map(t => t.bloque);
+  return COMPARACIONES.filter(c => enPagina.includes(c.bloque) && valorDe(survey.data, c.k) === null).map(c => c.k);
+}
+
+function introAHP(cfg, T, tituloRes, instrucciones) {
   const intro = [];
   const rp = cfg.resultados_previos;
   if (cfg.banner) intro.push({ type: "image", name: "img_banner", imageLink: cfg.banner, imageHeight: "200", imageWidth: "100%" });
   if (rp && (rp.texto || rp.imagen)) {
     intro.push({ type: "html", name: "resultados_previos", html:
-      `<div class="resultados"><h4>${T.f2_resultados_titulo}</h4>${rp.texto ? `<p>${rp.texto}</p>` : ""}` +
+      `<div class="resultados"><h4>${tituloRes}</h4>${rp.texto ? `<p>${rp.texto}</p>` : ""}` +
       `${rp.imagen ? `<img src="${attr(rp.imagen)}" alt="">` : ""}</div>` });
   }
-  // Se arman primero las comparaciones para conocer el total
-  const sec1 = B.filter(b => b.seccion === 1).map(b => ({
-    type: "panel", name: `blq_${b.id.replace(/[^a-zA-Z0-9]/g, "_")}`, title: `${b.titulo}${info(b.info)}`,
-    elements: filasPares(b, T)
-  }));
-  const sec2 = B.filter(b => b.seccion === 2).flatMap(b => filasPares(b, T));
-  const sec3 = B.filter(b => b.seccion === 3).flatMap(b => filasPares(b, T));
-
-  intro.push({ type: "html", name: "instrucciones", html:
-    `<p>${(T.f2_instrucciones || "").split("{n_comparaciones}").join(COMPARACIONES.length)}</p><p>${T.g_aviso_info}</p>` });
-  pages.push({ name: "f2_intro", elements: intro });
-
-  if (sec1.length) pages.push({ name: "f2_variables", title: T.f2_sec_var_titulo, description: T.f2_sec_var_desc,
-                                elements: [{ type: "html", name: "esc1", html: escala }, ...sec1] });
-  if (sec2.length) pages.push({ name: "f2_submodelos", title: T.f2_sec_sub_titulo,
-                                elements: [{ type: "html", name: "esc2", html: escala }, ...sec2] });
-  if (sec3.length) pages.push({ name: "f2_criterios", title: T.f2_sec_cri_titulo,
-                                elements: [{ type: "html", name: "esc3", html: escala }, ...sec3] });
-
-  return {
-    locale: LANG,
-    title: T.f2_titulo,
-    showProgressBar: true,
-    progressBarLocation: "aboveheader",
-    completedHtml: `<div class="fin">${T.f2_final}</div>`,
-    pages
-  };
+  intro.push({ type: "html", name: "instrucciones", html: `<div class="instr">${instrucciones}</div><p>${T.g_aviso_info}</p>` });
+  return intro;
 }
 
-/** Convierte las respuestas de la página (q0_g, q0_i…) en comparaciones con significado. */
-function respuestasAHP(datos) {
-  return COMPARACIONES.map(c => ({
-    bloque: c.bloque, a: c.a, b: c.b,
-    eleccion: datos[`q${c.k}_g`],
-    intensidad: datos[`q${c.k}_g`] === "igual" ? "" : datos[`q${c.k}_i`]
-  }));
+/** Ejemplo fijo (no se puede marcar): A es muy fuertemente (7) más importante que B. */
+function ejemploHTML() {
+  const c = { k: "ej", na: "A", nb: "B" };
+  return `<div class="ahp-tabla ejemplo bloqueada">${cabeceraHTML()}${filaHTML(c, -7, { nombre: "ejemplo" })}</div>`;
+}
+
+/** Páginas de comparaciones (comunes a las Fases 2 y 3). panel(b) arma el contenido de cada bloque. */
+function paginasAHP(B, T, prefijo, panel) {
+  const pages = [];
+  const escala = `<div class="escala">${ESCALA[LANG]}</div>`;
+  const sec = n => B.filter(b => b.seccion === n);
+  const preg = n => sec(n).length ? `<p class="preg-sec">${T[sec(n)[0].pregunta] || ""}</p>` : "";
+  const s1 = sec(1).map(panel), s2 = sec(2).map(panel), s3 = sec(3).map(panel);
+  if (s1.length) pages.push({ name: `${prefijo}_variables`, title: T.f2_sec_var_titulo, description: T.f2_sec_var_desc,
+                              elements: [{ type: "html", name: "esc1", html: escala + preg(1) }, ...s1] });
+  if (s2.length) pages.push({ name: `${prefijo}_submodelos`, title: T.f2_sec_sub_titulo,
+                              elements: [{ type: "html", name: "esc2", html: escala + preg(2) }, ...s2] });
+  if (s3.length) pages.push({ name: `${prefijo}_criterios`, title: T.f2_sec_cri_titulo,
+                              elements: [{ type: "html", name: "esc3", html: escala + preg(3) }, ...s3] });
+  return pages;
+}
+
+function textoInstrucciones(txt) {
+  return (txt || "").split("{n_comparaciones}").join(COMPARACIONES.length).split("{ejemplo}").join(ejemploHTML());
+}
+
+function fase2(cfg, T) {
+  COMPARACIONES = []; TABLAS = [];
+  const B = bloquesAHP(cfg);
+  const panel = b => ({ type: "panel", name: `blq_${nombreSeguro(b.id)}`,
+                        title: b.seccion === 1 ? `${b.titulo}${info(b.info)}` : "", elements: [tablaBloque(b)] });
+  const paginas = paginasAHP(B, T, "f2", panel);   // primero, para conocer el total de comparaciones
+  const intro = introAHP(cfg, T, T.f2_resultados_titulo, textoInstrucciones(T.f2_instrucciones));
+  return { locale: LANG, widthMode: "responsive", title: T.f2_titulo, showProgressBar: true, progressBarLocation: "aboveheader",
+           completedHtml: `<div class="fin">${T.f2_final}</div>`, pages: [{ name: "f2_intro", elements: intro }, ...paginas] };
+}
+
+// ---------------------------------------------------------------- Fase 3 (revisión)
+let PREVIO = {};    // respuestas de la Fase 2 del experto, en formato de la página (q0_g, q0_i…)
+let BLOQUES3 = [];  // [{id, s, ids:[elementos]}] para recalcular el CR en vivo
+
+function fase3(cfg, T) {
+  COMPARACIONES = []; TABLAS = []; BLOQUES3 = []; PREVIO = {};
+  const B = bloquesAHP(cfg);
+  const prev = (cfg.previas && cfg.previas.respuestas) || {};
+  const diag = (cfg.previas && cfg.previas.bloques) || {};
+
+  const panel = b => {
+    const s = nombreSeguro(b.id), d = diag[b.id] || {};
+    const desbloq = `f3_mod_${s}`;
+    const elementos = [];
+    if (d.inconsistente) elementos.push({ type: "html", name: `aviso_${s}`, html: `<div class="aviso-cr">⚠ ${T.f3_aviso_cr}</div>` });
+    elementos.push({ type: "checkbox", name: desbloq, titleLocation: "hidden", choices: [{ value: "si", text: T.f3_btn_modificar }] });
+    if (b.elementos.length >= 3) {
+      elementos.push({ type: "html", name: `cr_${s}`, html: "", visibleIf: d.inconsistente ? "true" : `{${desbloq}} contains 'si'` });
+    }
+    elementos.push(tablaBloque(b, { marcadas: d.marcadas, bloqueo: desbloq }));
+    BLOQUES3.push({ id: b.id, s, ids: b.elementos.map(e => e.id) });
+    return { type: "panel", name: `blq_${s}`, title: b.seccion === 1 ? `${b.titulo}${info(b.info)}` : "", elements: elementos };
+  };
+  const paginas = paginasAHP(B, T, "f3", panel);
+
+  // Respuestas de la Fase 2 → valores iniciales de la página
+  COMPARACIONES.forEach(c => {
+    let r = prev[`${c.a}|${c.b}`], inv = false;
+    if (!r && prev[`${c.b}|${c.a}`]) { r = prev[`${c.b}|${c.a}`]; inv = true; }
+    if (!r) return;
+    let g = r.eleccion;
+    if (inv && g !== "igual") g = g === "a" ? "b" : "a";
+    PREVIO[`q${c.k}_g`] = g;
+    if (g !== "igual" && r.intensidad !== "") PREVIO[`q${c.k}_i`] = Number(r.intensidad);
+  });
+
+  const intro = introAHP(cfg, T, T.f3_resultados_titulo, textoInstrucciones(T.f3_instrucciones));
+  return { locale: LANG, widthMode: "responsive", title: T.f3_titulo, showProgressBar: true, progressBarLocation: "aboveheader",
+           completedHtml: `<div class="fin">${T.f3_final}</div>`, pages: [{ name: "f3_intro", elements: intro }, ...paginas] };
+}
+// AHP en la página (igual que en el servidor): pesos por vector propio y CR de Saaty.
+const RI = [0, 0, 0, 0.58, 0.90, 1.12, 1.24, 1.32, 1.41, 1.45, 1.49, 1.51, 1.48, 1.56, 1.57, 1.59];
+function crDeMatriz(M) {
+  const n = M.length;
+  if (n < 3) return 0;
+  let w = M.map(() => 1 / n);
+  for (let it = 0; it < 500; it++) {
+    const Mw = M.map(f => f.reduce((s, x, j) => s + x * w[j], 0));
+    const suma = Mw.reduce((a, b) => a + b, 0);
+    const nw = Mw.map(x => x / suma);
+    const dif = Math.max(...nw.map((x, i) => Math.abs(x - w[i])));
+    w = nw;
+    if (dif < 1e-12) break;
+  }
+  const Mw = M.map(f => f.reduce((s, x, j) => s + x * w[j], 0));
+  const lambda = Mw.reduce((s, x, i) => s + x / w[i], 0) / n;
+  return ((lambda - n) / (n - 1)) / (RI[n] || RI[RI.length - 1]);
+}
+
+function crBloque(bl, datos) {
+  const ids = bl.ids;
+  const M = ids.map(() => ids.map(() => 1));
+  for (const c of COMPARACIONES.filter(c => c.bloque === bl.id)) {
+    const g = datos[`q${c.k}_g`], it = Number(datos[`q${c.k}_i`]);
+    if (!g || (g !== "igual" && !(it >= 2))) return null;   // aún sin responder
+    const v = g === "igual" ? 1 : g === "a" ? it : 1 / it;
+    const i = ids.indexOf(c.a), j = ids.indexOf(c.b);
+    M[i][j] = v; M[j][i] = 1 / v;
+  }
+  return crDeMatriz(M);
+}
+
+function actualizarCR(survey, umbral) {
+  const num = x => (LANG === "en" ? x.toFixed(2) : x.toFixed(2).replace(".", ","));
+  BLOQUES3.forEach(bl => {
+    const q = survey.getQuestionByName(`cr_${bl.s}`);
+    if (!q) return;
+    const cr = crBloque(bl, survey.data);
+    if (cr === null) { q.html = ""; return; }
+    const ok = cr <= umbral;
+    q.html = `<div class="cr-actual ${ok ? "ok" : "alto"}">${UI[LANG].cr_actual}: <b>CR = ${num(cr)}</b> ` +
+             `${ok ? "✓ " + UI[LANG].cr_ok : "⚠ " + UI[LANG].cr_alto} (${UI[LANG].cr_limite} ${num(umbral)})</div>`;
+  });
+}
+
+/** Convierte las respuestas de la página (q0_g, q0_i…) en comparaciones con significado.
+ *  En la Fase 3 marca además si cada comparación cambió respecto a la Fase 2. */
+function respuestasAHP(datos, fase) {
+  return COMPARACIONES.map(c => {
+    const g = datos[`q${c.k}_g`];
+    const it = g === "igual" ? "" : datos[`q${c.k}_i`];
+    const r = { bloque: c.bloque, a: c.a, b: c.b, eleccion: g, intensidad: it };
+    if (fase === 3) {
+      const pg = PREVIO[`q${c.k}_g`], pi = pg === "igual" ? "" : PREVIO[`q${c.k}_i`];
+      r.modificada = (g !== pg || String(it) !== String(pi ?? "")) ? "SI" : "NO";
+    }
+    return r;
+  });
 }
 
 // ---------------------------------------------------------------- mostrar y enviar
-function lanzar(json, cfg) {
+function lanzar(json, cfg, inicial) {
   const survey = new Survey.Model(json);
   survey.onTextMarkdown.add((_, o) => { o.html = o.text; });   // permite <b>, <i>, ⓘ en títulos y filas
 
-  // Borrador local: si el experto cierra la pestaña, al volver recupera lo que llevaba.
+  // Valores iniciales (Fase 3: respuestas de la Fase 2) y borrador local:
+  // si el experto cierra la pestaña, al volver recupera lo que llevaba.
   const claveBorrador = `borrador_${CODIGO}_f${cfg.fase}`;
-  try { const b = localStorage.getItem(claveBorrador); if (b) survey.data = JSON.parse(b); } catch (e) {}
+  let datos = Object.assign({}, inicial || {});
+  try { const b = localStorage.getItem(claveBorrador); if (b) datos = Object.assign(datos, JSON.parse(b)); } catch (e) {}
+  survey.data = datos;
   survey.onValueChanged.add(s => { try { localStorage.setItem(claveBorrador, JSON.stringify(s.data)); } catch (e) {} });
+  if (cfg.fase === 3) {
+    actualizarCR(survey, cfg.umbral_cr || 0.1);
+    survey.onValueChanged.add(s => actualizarCR(s, cfg.umbral_cr || 0.1));
+  }
+
+  if (cfg.fase >= 2) {
+    SURVEY = survey;
+    dibujarTablas(survey);
+    survey.onAfterRenderPage.add(() => montarTablas());
+    // Fase 3: al marcar/desmarcar «Quiero modificar…» se habilita o bloquea la tabla de ese bloque
+    survey.onValueChanged.add((s, o) => {
+      const t = TABLAS.find(x => x.bloqueo === o.name);
+      if (t) dibujarTablas(s, t.bloque);
+    });
+    // No avanzar ni enviar con comparaciones sin responder
+    const revisar = (s, o) => {
+      const f = faltantes(s);
+      if (!f.length) return;
+      o.allow = false;
+      FALTAN = f;
+      dibujarTablas(s);
+      try { s.notify(UI_AHP[LANG].falta, "error"); } catch (e) {}
+      setTimeout(() => { const fila = document.querySelector(".ahp-fila.falta"); if (fila) fila.scrollIntoView({ behavior: "smooth", block: "center" }); }, 150);
+    };
+    survey.onCurrentPageChanging.add((s, o) => { if (o.isNextPage) revisar(s, o); });
+    survey.onCompleting.add(revisar);
+  }
 
   survey.onComplete.add((s, opciones) => enviar(s.data, opciones, cfg, claveBorrador));
   $estado.style.display = "none";
@@ -259,7 +476,7 @@ async function enviar(datos, opciones, cfg, claveBorrador) {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify({ codigo: CODIGO, fase: cfg.fase, idioma: LANG,
-                             respuestas: cfg.fase >= 2 ? { ahp: respuestasAHP(datos) } : datos })
+                             respuestas: cfg.fase >= 2 ? { ahp: respuestasAHP(datos, cfg.fase) } : datos })
     });
     const res = await r.json();
     if (res.estado === "guardado" || res.estado === "ya_respondio") {
