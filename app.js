@@ -20,6 +20,12 @@ const UI = {
 const params = new URLSearchParams(location.search);
 const CODIGO = (params.get("c") || "").trim().toUpperCase();
 let LANG = ["es", "en", "pt"].includes(params.get("lang")) ? params.get("lang") : "es";
+// Idioma elegido por el experto en el selector (se recuerda en este navegador). Si no eligió, manda el del Sheet.
+const IDIOMAS = { es: "Español", en: "English", pt: "Português" };
+let ELEGIDO = "";
+try { ELEGIDO = localStorage.getItem(`idioma_${CODIGO}`) || ""; } catch (e) {}
+if (!IDIOMAS[ELEGIDO]) ELEGIDO = "";
+if (ELEGIDO) LANG = ELEGIDO;
 const $estado = document.getElementById("estado");
 const $retry = document.getElementById("reintentar");
 
@@ -52,17 +58,40 @@ document.addEventListener("click", e => {
 }, true);
 window.addEventListener("scroll", ocultarTip, { passive: true });
 
+// ---------------------------------------------------------------- selector de idioma
+// Al cambiar: se recuerda la elección, se guarda la página en que iba y se recarga en el nuevo idioma.
+// Las respuestas no se pierden (están en el borrador local, que no depende del idioma).
+let PAGINA_ACTUAL = null;   // () => número de página actual (lo define lanzar)
+function selectorIdioma() {
+  const $s = document.getElementById("idiomas");
+  if (!$s) return;
+  $s.innerHTML = Object.keys(IDIOMAS).map(k => k === LANG ? `<b>${IDIOMAS[k]}</b>`
+    : `<a href="#" data-lang="${k}">${IDIOMAS[k]}</a>`).join(" · ");
+  $s.style.display = "block";
+}
+document.addEventListener("click", e => {
+  const a = e.target.closest("#idiomas a[data-lang]");
+  if (!a) return;
+  e.preventDefault();
+  try {
+    localStorage.setItem(`idioma_${CODIGO}`, a.dataset.lang);
+    if (PAGINA_ACTUAL) localStorage.setItem(`pagina_${CODIGO}`, String(PAGINA_ACTUAL()));
+  } catch (err) {}
+  location.reload();
+});
+
 // ---------------------------------------------------------------- arranque
 async function iniciar() {
   msg(UI[LANG].cargando);
   let cfg;
   try {
-    const url = `${APPS_SCRIPT_URL}?codigo=${encodeURIComponent(CODIGO)}&lang=${encodeURIComponent(params.get("lang") || "")}`;
+    const url = `${APPS_SCRIPT_URL}?codigo=${encodeURIComponent(CODIGO)}&lang=${encodeURIComponent(ELEGIDO)}`;
     cfg = await (await fetch(url)).json();
   } catch (e) { msg(UI[LANG].error_carga); return; }
 
   LANG = cfg.idioma || LANG;
   document.documentElement.lang = LANG;
+  selectorIdioma();
   const T = cfg.textos || {};
   const avisos = { codigo_invalido: "g_enlace_invalido", cerrada: "g_cerrada", ya_respondio: "g_ya_respondio", no_habilitado: "g_no_habilitado" };
   if (cfg.estado !== "ok") { msg(T[avisos[cfg.estado]] || UI[LANG].error_carga); return; }
@@ -465,6 +494,13 @@ function lanzar(json, cfg, inicial) {
 
   survey.onComplete.add((s, opciones) => enviar(s.data, opciones, cfg, claveBorrador));
   $estado.style.display = "none";
+  // Si viene de cambiar de idioma, vuelve a la página en que estaba
+  PAGINA_ACTUAL = () => survey.currentPageNo;
+  try {
+    const pg = Number(localStorage.getItem(`pagina_${CODIGO}`));
+    localStorage.removeItem(`pagina_${CODIGO}`);
+    if (pg > 0 && pg < survey.visiblePageCount) survey.currentPageNo = pg;
+  } catch (e) {}
   survey.render(document.getElementById("encuesta"));
 }
 
